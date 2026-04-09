@@ -2,61 +2,72 @@
 
 namespace App\Controller;
 
-use Symfony\Component\HttpFoundation\JsonResponse;
-use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\Routing\Annotation\Route;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\Request; 
+use Symfony\Component\DependencyInjection\ParameterBag\ParameterBagInterface;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 
-class WeatherController extends AbstractController
+final class WeatherController extends AbstractController
 {
-    #[Route('/api/weather', name: 'api_weather', methods: ['GET'])]
-    public function getWeather(Request $request): JsonResponse
+    private HttpClientInterface $client;
+
+    public function __construct(HttpClientInterface $client)
     {
+        $this->client = $client;
+    }
+
+    #[Route('/api/weather', name: 'api_weather', methods: ['GET'])]
+    public function getWeather(Request $request, ParameterBagInterface $params): JsonResponse
+    {
+        // 1. Принимаем параметр city
         $city = $request->query->get('city');
-        
-        if (empty($city)) {
+
+        if (!$city) {
             return new JsonResponse(
-                ['message' => 'City parameter is required'],
+                ['message' => 'City parameter is required'], 
                 Response::HTTP_BAD_REQUEST
             );
         }
-        
-        // ВАШ API КЛЮЧ
-        $apiKey = '35d64ec03824dc10764206';
-        
-        $url = sprintf(
-            'https://api.openweathermap.org/data/2.5/weather?q=%s&appid=%s&units=metric',
-            urlencode($city),
-            $apiKey
+
+        // 2. Получаем API ключ из конфига
+        $apiKey = $params->get('api.super.key');
+
+        // 3. Делаем HTTP-запрос к OpenWeatherMap API
+        $response = $this->client->request(
+            'GET',
+            "https://api.openweathermap.org/data/2.5/weather?q={$city}&appid={$apiKey}&units=metric"
         );
-        
-        $response = @file_get_contents($url);
-        
-        if ($response === false) {
+
+        $statusCode = $response->getStatusCode();
+
+        // 4. Обрабатываем ответ
+        if ($statusCode !== 200) {
+            if ($statusCode === 404) {
+                return new JsonResponse(
+                    ['message' => 'City not found'], 
+                    Response::HTTP_BAD_REQUEST
+                );
+            }
             return new JsonResponse(
-                ['message' => 'City not found'],
-                Response::HTTP_BAD_REQUEST
+                ['message' => 'API error'], 
+                $statusCode
             );
         }
-        
-        $data = json_decode($response, true);
-        
-        if (isset($data['cod']) && $data['cod'] != 200) {
-            return new JsonResponse(
-                ['message' => $data['message'] ?? 'City not found'],
-                Response::HTTP_BAD_REQUEST
-            );
-        }
-        
-        $weatherData = [
-            'city' => $data['name'],
-            'temperature' => round($data['main']['temp']),
-            'feels_like' => round($data['main']['feels_like']),
-            'humidity' => $data['main']['humidity'],
-            'description' => $data['weather'][0]['description']
+
+        $content = $response->toArray();
+
+        // 5. Возвращаем JSON в нужном формате
+        $result = [
+            "city" => $content["name"],
+            "temperature" => round($content["main"]['temp']),      // округляем температуру
+            "feels_like" => round($content["main"]['feels_like']), // округляем ощущаемую
+            "humidity" => $content['main']["humidity"],
+            "description" => $content['weather'][0]['description']
         ];
-        
-        return new JsonResponse($weatherData, Response::HTTP_OK);
+
+        return new JsonResponse($result, Response::HTTP_OK);
     }
 }
